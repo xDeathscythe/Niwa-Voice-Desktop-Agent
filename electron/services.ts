@@ -5,21 +5,34 @@ import { VisionService } from './services/vision';
 import { BrowserWindow } from 'electron';
 
 export function initializeServices(win: BrowserWindow, config: any, accessKey: string, googleKey: string) {
-    const geminiService = new GeminiLiveService(googleKey, config.gemini.model, (audioData) => {
-        if (win) {
+    // Gemini service callbacks
+    const onAudioOutput = (audioData: Buffer) => {
+        if (win && !win.isDestroyed()) {
             win.webContents.send('play-audio', audioData);
             win.webContents.send('niwa-state', 'SPEAKING');
         }
-    }, (text) => {
+    };
+
+    const onTextOutput = (text: string) => {
         console.log('Gemini Text:', text);
-    }, (error) => {
-        if (win) {
+    };
+
+    const onGeminiError = (error: Error) => {
+        if (win && !win.isDestroyed()) {
             win.webContents.send('api-error', {
                 message: 'Gemini Service Error',
                 details: error.message
             });
         }
-    });
+    };
+
+    const geminiService = new GeminiLiveService(
+        googleKey,
+        config.gemini.model,
+        onAudioOutput,
+        onTextOutput,
+        onGeminiError
+    );
 
     const visionService = new VisionService(googleKey, config.vision.model);
 
@@ -28,8 +41,9 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
         path.join(process.env.APP_ROOT, 'keywords', 'niwa-pisi_windows.ppn')
     ];
 
-    const wakeWordListener = new WakeWordListener(accessKey, keywordPaths, config.picovoice.sensitivities, async (index) => {
-        if (win) {
+    // Wake word callbacks
+    const onWakeWord = async (index: number) => {
+        if (win && !win.isDestroyed()) {
             const command = index === 0 ? 'NIWA' : 'NIWA_PISI';
             console.log(`Wake Word Detected: ${command}`);
 
@@ -38,7 +52,7 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
                 if (!geminiService.ws || geminiService.ws.readyState !== 1) {
                     geminiService.connect();
                 }
-                wakeWordListener.setAudioCallback((frame) => {
+                wakeWordListener.setAudioCallback((frame: Int16Array) => {
                     geminiService.sendAudio(frame);
                 });
             } else if (command === 'NIWA_PISI') {
@@ -51,10 +65,12 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
                         const { mouse, Point } = await import('@nut-tree-fork/nut-js');
                         await mouse.setPosition(new Point(coords.x, coords.y));
                         await mouse.leftClick();
-                        win?.webContents.send('niwa-state', 'LISTENING');
+                        if (win && !win.isDestroyed()) {
+                            win.webContents.send('niwa-state', 'LISTENING');
+                        }
                     }
                 } catch (error: any) {
-                    if (win) {
+                    if (win && !win.isDestroyed()) {
                         win.webContents.send('api-error', {
                             message: 'Vision Service Error',
                             details: error.message
@@ -63,14 +79,24 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
                 }
             }
         }
-    }, (error) => {
-        if (win) {
+    };
+
+    const onWakeWordError = (error: Error) => {
+        if (win && !win.isDestroyed()) {
             win.webContents.send('api-error', {
                 message: 'Wake Word Error',
                 details: error.message
             });
         }
-    });
+    };
+
+    const wakeWordListener = new WakeWordListener(
+        accessKey,
+        keywordPaths,
+        config.picovoice.sensitivities,
+        onWakeWord,
+        onWakeWordError
+    );
 
     return { geminiService, visionService, wakeWordListener };
 }

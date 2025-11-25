@@ -47,11 +47,32 @@ export class WakeWordListener {
 
     public stop() {
         this.isListening = false;
-        this.recorder?.stop();
-        this.recorder?.release();
-        this.porcupine?.release();
-        this.recorder = null;
-        this.porcupine = null;
+
+        // Clear audio callback to prevent memory leaks
+        this.onAudioData = null;
+
+        // Stop and release recorder
+        if (this.recorder) {
+            try {
+                this.recorder.stop();
+                this.recorder.release();
+            } catch (error: any) {
+                console.error('Error releasing recorder:', error.message);
+            }
+            this.recorder = null;
+        }
+
+        // Release porcupine
+        if (this.porcupine) {
+            try {
+                this.porcupine.release();
+            } catch (error: any) {
+                console.error('Error releasing porcupine:', error.message);
+            }
+            this.porcupine = null;
+        }
+
+        console.log('Wake word listener stopped and resources released');
     }
 
     private async loop() {

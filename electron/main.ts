@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, globalShortcut, clipboard } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
@@ -21,6 +21,10 @@ process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 
 
 let win: BrowserWindow | null
 let config: any = null;
+let geminiService: any = null;
+let wakeWordListener: any = null;
+let transcriptionService: any = null;
+let manualTriggerListener: any = null;
 
 function createWindow() {
     win = new BrowserWindow({
@@ -49,10 +53,75 @@ function createWindow() {
     }
 }
 
+// Cleanup function to properly release resources
+function cleanup() {
+    console.log('Cleaning up resources...');
+
+    // Remove IPC listeners to prevent memory leaks
+    if (manualTriggerListener) {
+        try {
+            ipcMain.removeListener('manual-trigger', manualTriggerListener);
+            console.log('IPC listeners removed');
+        } catch (error: any) {
+            console.error('Error removing IPC listeners:', error.message);
+        }
+        manualTriggerListener = null;
+    }
+
+    // Stop wake word listener
+    if (wakeWordListener) {
+        try {
+            wakeWordListener.stop();
+            console.log('Wake word listener stopped');
+        } catch (error: any) {
+            console.error('Error stopping wake word listener:', error.message);
+        }
+        wakeWordListener = null;
+    }
+
+    // Disconnect Gemini service
+    if (geminiService) {
+        try {
+            geminiService.disconnect();
+            console.log('Gemini service disconnected');
+        } catch (error: any) {
+            console.error('Error disconnecting Gemini service:', error.message);
+        }
+        geminiService = null;
+    }
+
+    // Stop transcription service
+    if (transcriptionService) {
+        try {
+            transcriptionService.stop();
+            console.log('Transcription service stopped');
+        } catch (error: any) {
+            console.error('Error stopping transcription service:', error.message);
+        }
+        transcriptionService = null;
+    }
+
+    // Unregister global shortcuts
+    try {
+        globalShortcut.unregisterAll();
+        console.log('Global shortcuts unregistered');
+    } catch (error: any) {
+        console.error('Error unregistering shortcuts:', error.message);
+    }
+
+    console.log('Cleanup completed');
+}
+
+app.on('before-quit', (event) => {
+    console.log('Application is about to quit');
+    cleanup();
+});
+
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
-        app.quit()
-        win = null
+        cleanup();
+        app.quit();
+        win = null;
     }
 })
 
@@ -104,33 +173,77 @@ app.whenReady().then(() => {
     }
 
     if (accessKey && googleKey && win) {
-        const { geminiService, visionService, wakeWordListener } = initializeServices(win, config, accessKey, googleKey);
+        const services = initializeServices(win, config, accessKey, googleKey);
+        geminiService = services.geminiService;
+        wakeWordListener = services.wakeWordListener;
+        transcriptionService = services.transcriptionService;
         wakeWordListener.start();
 
-        ipcMain.on('manual-trigger', async (_event, command: 'NIWA' | 'NIWA_PISI') => {
+        // Register global shortcut Ctrl+T for transcription
+        const ctrlTRegistered = globalShortcut.register('Control+T', async () => {
+            console.log('Ctrl+T pressed - Toggle transcription');
+
+            if (!win || win.isDestroyed()) {
+                console.warn('Window is destroyed, ignoring Ctrl+T');
+                return;
+            }
+
+            if (transcriptionService.isCurrentlyRecording()) {
+                // Stop recording and process
+                console.log('Stopping transcription recording...');
+                win.webContents.send('pill-state', 'recording'); // Keep recording state while processing
+                await transcriptionService.stopRecording();
+            } else {
+                // Start recording
+                console.log('Starting transcription recording...');
+                win.webContents.send('pill-state', 'recording');
+                await transcriptionService.startRecording();
+            }
+        });
+
+        if (!ctrlTRegistered) {
+            console.error('Failed to register Ctrl+T shortcut - it may be in use by another application');
+        } else {
+            console.log('Ctrl+T shortcut registered successfully');
+        }
+
+        // Store listener reference for cleanup
+        manualTriggerListener = async (_event: any, command: 'NIWA' | 'NIWA_PISI') => {
             console.log(`Manual Trigger: ${command}`);
+
+            // Check if window is still valid
+            if (!win || win.isDestroyed()) {
+                console.warn('Window is destroyed, ignoring manual trigger');
+                return;
+            }
+
             if (command === 'NIWA') {
-                win?.webContents.send('niwa-state', 'LISTENING');
+                win.webContents.send('niwa-state', 'LISTENING');
                 if (!geminiService.ws || geminiService.ws.readyState !== 1) {
                     geminiService.connect();
                 }
-                wakeWordListener.setAudioCallback((frame) => {
+                wakeWordListener.setAudioCallback((frame: Int16Array) => {
                     geminiService.sendAudio(frame);
                 });
             } else if (command === 'NIWA_PISI') {
                 try {
-                    win?.webContents.send('niwa-state', 'THINKING');
+                    win.webContents.send('niwa-state', 'THINKING');
                     console.log('Analyzing screen...');
+                    const { visionService } = services;
                     const coords = await visionService.analyzeScreenAndFindInput();
                     if (coords) {
                         console.log('Found coordinates:', coords);
                         const { mouse, Point } = await import('@nut-tree-fork/nut-js');
                         await mouse.setPosition(new Point(coords.x, coords.y));
                         await mouse.leftClick();
-                        win?.webContents.send('niwa-state', 'LISTENING');
+
+                        // Check window again after async operations
+                        if (win && !win.isDestroyed()) {
+                            win.webContents.send('niwa-state', 'LISTENING');
+                        }
                     }
                 } catch (error: any) {
-                    if (win) {
+                    if (win && !win.isDestroyed()) {
                         win.webContents.send('api-error', {
                             message: 'Vision Service Error',
                             details: error.message
@@ -138,7 +251,9 @@ app.whenReady().then(() => {
                     }
                 }
             }
-        });
+        };
+
+        ipcMain.on('manual-trigger', manualTriggerListener);
     } else {
         console.error('Missing API Keys or window not available')
     }

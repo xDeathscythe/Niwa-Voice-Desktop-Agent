@@ -1,10 +1,25 @@
 /// <reference types="vite/client" />
 
+type IPCChannels = {
+    'api-error': { message: string; details: string }
+    'niwa-state': 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING'
+    'play-audio': ArrayBuffer
+    'manual-trigger': 'NIWA' | 'NIWA_PISI'
+    'transcription-result': { text: string; copied: boolean }
+    'transcription-error': string
+    'pill-state': 'idle' | 'recording' | 'copied'
+    'start-transcription-shortcut': void
+    'main-process-message': string
+}
+
 interface Window {
     ipcRenderer: {
-        on(channel: string, listener: (event: any, ...args: any[]) => void): () => void
-        off(channel: string, ...args: any[]): void
-        send(channel: string, ...args: any[]): void
+        on<K extends keyof IPCChannels>(
+            channel: K,
+            listener: (event: Electron.IpcRendererEvent, data: IPCChannels[K]) => void
+        ): () => void
+        off(channel: string, listener?: (...args: any[]) => void): void
+        send<K extends keyof IPCChannels>(channel: K, data: IPCChannels[K]): void
         invoke(channel: string, ...args: any[]): Promise<any>
     }
 }
