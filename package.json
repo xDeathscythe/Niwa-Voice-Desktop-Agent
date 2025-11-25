@@ -50,7 +50,28 @@
     "files": [
       "dist-electron/**/*",
       "dist/**/*",
-      "package.json"
+      "package.json",
+      "config.json",
+      "keywords/**/*",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".env",
+        "to": ".env"
+      },
+      {
+        "from": "config.json",
+        "to": "config.json"
+      },
+      {
+        "from": "keywords",
+        "to": "keywords"
+      }
+    ],
+    "asarUnpack": [
+      "node_modules/@picovoice/**/*",
+      "node_modules/@nut-tree-fork/**/*"
     ],
     "win": {
       "target": "nsis",
@@ -63,6 +84,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "npmRebuild": true
   }
 }

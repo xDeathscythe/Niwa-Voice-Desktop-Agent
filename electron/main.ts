@@ -6,11 +6,25 @@ import dotenv from 'dotenv'
 import { initializeServices } from './services';
 import fs from 'node:fs';
 
-dotenv.config()
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 process.env.APP_ROOT = path.join(__dirname, '..')
+
+// Determine if we're in production (packaged) or development
+const isPackaged = app.isPackaged
+
+// In production, resources are in app.getPath('exe')/../resources
+// In development, they're in the project root
+const resourcesPath = isPackaged
+    ? path.join(process.resourcesPath)
+    : process.env.APP_ROOT
+
+// Load .env from the correct location
+const envPath = isPackaged
+    ? path.join(resourcesPath, '.env')
+    : path.join(process.env.APP_ROOT, '.env')
+
+dotenv.config({ path: envPath })
 
 // 🚧 Use ['ENV_NAME'] avoid vite:define plugin - Vite@2.x
 export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
@@ -135,7 +149,11 @@ app.whenReady().then(() => {
     createWindow()
 
     try {
-        const configPath = path.join(process.env.APP_ROOT, 'config.json');
+        // Load config from resources in production, or project root in development
+        const configPath = isPackaged
+            ? path.join(resourcesPath, 'config.json')
+            : path.join(process.env.APP_ROOT!, 'config.json');
+        console.log('Loading config from:', configPath);
         const configFile = fs.readFileSync(configPath, 'utf-8');
         config = JSON.parse(configFile);
     } catch (error: any) {
