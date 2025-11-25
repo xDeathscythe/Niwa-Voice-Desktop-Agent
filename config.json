@@ -1,0 +1,11 @@
+{
+  "gemini": {
+    "model": "gemini-1.5-flash-latest"
+  },
+  "vision": {
+    "model": "gemini-1.5-pro-latest"
+  },
+  "picovoice": {
+    "sensitivities": [0.5, 0.5]
+  }
+}

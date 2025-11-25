@@ -38,7 +38,8 @@
     "dotenv": "^17.2.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "@nut-tree-fork/nut-js": "^4.2.6"
   },
   "build": {
     "appId": "com.niwa.assistant",
@@ -52,7 +53,8 @@
       "package.json"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "forceCodeSigning": false
     },
     "linux": {
       "category": "Utility",
