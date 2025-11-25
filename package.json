@@ -53,7 +53,13 @@
       "package.json",
       "config.json",
       "keywords/**/*",
-      "!node_modules/**/*"
+      "node_modules/@picovoice/**/*",
+      "node_modules/@picovoice/porcupine-node/**/*",
+      "node_modules/@picovoice/pvrecorder-node/**/*",
+      "node_modules/@nut-tree-fork/**/*",
+      "node_modules/@google/generative-ai/**/*",
+      "node_modules/dotenv/**/*",
+      "node_modules/ws/**/*"
     ],
     "extraResources": [
       {
