@@ -75,7 +75,8 @@
     ],
     "win": {
       "target": "nsis",
-      "forceCodeSigning": false
+      "forceCodeSigning": false,
+      "signAndEditExecutable": false
     },
     "linux": {
       "category": "Utility",
