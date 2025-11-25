@@ -1,10 +1,23 @@
 import path from 'node:path';
+import { app } from 'electron';
 import { WakeWordListener } from './services/wakeWord';
 import { GeminiLiveService } from './services/gemini';
 import { VisionService } from './services/vision';
-import { BrowserWindow } from 'electron';
+import { TranscriptionService } from './services/transcription';
+import { BrowserWindow, clipboard } from 'electron';
+
+// Get the correct path for resources (keywords, etc.)
+const getResourcesPath = () => {
+    if (app.isPackaged) {
+        return process.resourcesPath;
+    }
+    // In development, use app root
+    return path.join(app.getAppPath(), '..');
+};
 
 export function initializeServices(win: BrowserWindow, config: any, accessKey: string, googleKey: string) {
+    const resourcesPath = getResourcesPath();
+    console.log('Services resources path:', resourcesPath);
     // Gemini service callbacks
     const onAudioOutput = (audioData: Buffer) => {
         if (win && !win.isDestroyed()) {
@@ -37,9 +50,10 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
     const visionService = new VisionService(googleKey, config.vision.model);
 
     const keywordPaths = [
-        path.join(process.env.APP_ROOT, 'keywords', 'niwa_windows.ppn'),
-        path.join(process.env.APP_ROOT, 'keywords', 'niwa-pisi_windows.ppn')
+        path.join(resourcesPath, 'keywords', 'niwa_windows.ppn'),
+        path.join(resourcesPath, 'keywords', 'niwa-pisi_windows.ppn')
     ];
+    console.log('Keyword paths:', keywordPaths);
 
     // Wake word callbacks
     const onWakeWord = async (index: number) => {
@@ -98,5 +112,25 @@ export function initializeServices(win: BrowserWindow, config: any, accessKey: s
         onWakeWordError
     );
 
-    return { geminiService, visionService, wakeWordListener };
+    // Transcription service for Ctrl+T functionality
+    const transcriptionService = new TranscriptionService(
+        googleKey,
+        (text: string) => {
+            console.log('Transcription complete:', text);
+            clipboard.writeText(text);
+            if (win && !win.isDestroyed()) {
+                win.webContents.send('transcription-result', { text, copied: true });
+                win.webContents.send('pill-state', 'copied');
+            }
+        },
+        (error: string) => {
+            console.error('Transcription error:', error);
+            if (win && !win.isDestroyed()) {
+                win.webContents.send('transcription-error', error);
+                win.webContents.send('pill-state', 'idle');
+            }
+        }
+    );
+
+    return { geminiService, visionService, wakeWordListener, transcriptionService };
 }

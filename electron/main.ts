@@ -1,37 +1,59 @@
 import { app, BrowserWindow, ipcMain, globalShortcut, clipboard } from 'electron'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 
 import { initializeServices } from './services';
 import fs from 'node:fs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+// Get __dirname equivalent for ES modules in Electron
+// In production (packaged), use app.getAppPath()
+// In development, use the directory of the compiled JS file
+const getAppRoot = () => {
+    if (app.isPackaged) {
+        return app.getAppPath();
+    }
+    // In development, we need to go up from dist-electron to the project root
+    return path.join(app.getAppPath(), '..');
+};
 
-process.env.APP_ROOT = path.join(__dirname, '..')
+const APP_ROOT = getAppRoot();
+process.env.APP_ROOT = APP_ROOT;
 
 // Determine if we're in production (packaged) or development
-const isPackaged = app.isPackaged
+const isPackaged = app.isPackaged;
 
-// In production, resources are in app.getPath('exe')/../resources
+// In production, resources are in process.resourcesPath
 // In development, they're in the project root
 const resourcesPath = isPackaged
-    ? path.join(process.resourcesPath)
-    : process.env.APP_ROOT
+    ? process.resourcesPath
+    : APP_ROOT;
 
 // Load .env from the correct location
 const envPath = isPackaged
     ? path.join(resourcesPath, '.env')
-    : path.join(process.env.APP_ROOT, '.env')
+    : path.join(APP_ROOT, '.env');
+
+console.log('App root:', APP_ROOT);
+console.log('Resources path:', resourcesPath);
+console.log('Env path:', envPath);
+console.log('Is packaged:', isPackaged);
 
 dotenv.config({ path: envPath })
 
 // 🚧 Use ['ENV_NAME'] avoid vite:define plugin - Vite@2.x
 export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
-export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
-export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
+export const MAIN_DIST = path.join(APP_ROOT, 'dist-electron')
+export const RENDERER_DIST = path.join(APP_ROOT, 'dist')
 
-process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
+process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(APP_ROOT, 'public') : RENDERER_DIST
+
+// Get preload script path - in packaged app it's in the asar, in dev it's in dist-electron
+const getPreloadPath = () => {
+    if (isPackaged) {
+        return path.join(APP_ROOT, 'dist-electron', 'preload.mjs');
+    }
+    return path.join(APP_ROOT, 'dist-electron', 'preload.mjs');
+};
 
 let win: BrowserWindow | null
 let config: any = null;
@@ -41,10 +63,13 @@ let transcriptionService: any = null;
 let manualTriggerListener: any = null;
 
 function createWindow() {
+    const preloadPath = getPreloadPath();
+    console.log('Preload path:', preloadPath);
+
     win = new BrowserWindow({
         icon: path.join(process.env.VITE_PUBLIC || '', 'electron-vite.svg'),
         webPreferences: {
-            preload: path.join(__dirname, 'preload.mjs'),
+            preload: preloadPath,
         },
         transparent: true,
         frame: false,
@@ -152,7 +177,7 @@ app.whenReady().then(() => {
         // Load config from resources in production, or project root in development
         const configPath = isPackaged
             ? path.join(resourcesPath, 'config.json')
-            : path.join(process.env.APP_ROOT!, 'config.json');
+            : path.join(APP_ROOT, 'config.json');
         console.log('Loading config from:', configPath);
         const configFile = fs.readFileSync(configPath, 'utf-8');
         config = JSON.parse(configFile);
