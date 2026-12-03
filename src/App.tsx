@@ -1,10 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { VoiceInputPill } from './components/VoiceInputPill'
+import { SettingsPanel } from './components/SettingsPanel'
 
 type AppState = 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING'
 type PillState = 'idle' | 'recording' | 'copied'
 
 function App() {
+    // Check if we're on the settings route
+    const isSettingsPage = window.location.hash === '#settings'
+
+    if (isSettingsPage) {
+        return <SettingsPanel />
+    }
     const [state, setState] = useState<AppState>('IDLE')
     const [error, setError] = useState<{message: string, details: string} | null>(null)
     const [pillState, setPillState] = useState<PillState>('idle')
@@ -118,16 +125,17 @@ function App() {
         )
     }
 
-    // Always render VoiceInputPill for transcription
     // Main NIWA UI only shows when not IDLE
     return (
         <>
-            {/* VoiceInputPill - Always visible for Ctrl+T transcription */}
-            <VoiceInputPill
-                state={pillState}
-                transcribedText={transcribedText}
-                onDismiss={handlePillDismiss}
-            />
+            {/* VoiceInputPill - Only visible when recording or showing copied state */}
+            {pillState !== 'idle' && (
+                <VoiceInputPill
+                    state={pillState}
+                    transcribedText={transcribedText}
+                    onDismiss={handlePillDismiss}
+                />
+            )}
 
             {/* Main NIWA UI - Only visible when not IDLE */}
             {state !== 'IDLE' && (

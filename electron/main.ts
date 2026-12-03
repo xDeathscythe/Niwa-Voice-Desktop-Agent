@@ -1,9 +1,14 @@
-import { app, BrowserWindow, ipcMain, globalShortcut, clipboard } from 'electron'
+import { app, BrowserWindow, ipcMain, globalShortcut, clipboard, Tray, Menu, nativeImage, screen } from 'electron'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 
 import { initializeServices } from './services';
 import fs from 'node:fs';
+
+// Get __dirname equivalent for ES modules
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 // Get __dirname equivalent for ES modules in Electron
 // In production (packaged), use app.getAppPath()
@@ -12,8 +17,8 @@ const getAppRoot = () => {
     if (app.isPackaged) {
         return app.getAppPath();
     }
-    // In development, we need to go up from dist-electron to the project root
-    return path.join(app.getAppPath(), '..');
+    // In development, go up from dist-electron to the project root
+    return path.resolve(__dirname, '..');
 };
 
 const APP_ROOT = getAppRoot();
@@ -56,15 +61,28 @@ const getPreloadPath = () => {
 };
 
 let win: BrowserWindow | null
+let settingsWin: BrowserWindow | null = null
+let tray: Tray | null = null
 let config: any = null;
 let geminiService: any = null;
 let wakeWordListener: any = null;
 let transcriptionService: any = null;
 let manualTriggerListener: any = null;
 
+// Settings state
+let appSettings = {
+    selectedMicrophone: -1, // -1 means default
+    transcriptionHotkey: 'Control+Shift+Space',
+    wakeWordEnabled: true
+};
+
 function createWindow() {
     const preloadPath = getPreloadPath();
     console.log('Preload path:', preloadPath);
+
+    // Get primary display dimensions for full-screen transparent overlay
+    const primaryDisplay = screen.getPrimaryDisplay();
+    const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize;
 
     win = new BrowserWindow({
         icon: path.join(process.env.VITE_PUBLIC || '', 'electron-vite.svg'),
@@ -75,11 +93,17 @@ function createWindow() {
         frame: false,
         alwaysOnTop: true,
         skipTaskbar: true,
-        width: 300,
-        height: 300,
+        width: screenWidth,
+        height: screenHeight,
+        x: 0,
+        y: 0,
         resizable: false,
         hasShadow: false,
+        focusable: false, // Allow clicking through to apps below
     })
+
+    // Make window click-through by default (transparent areas pass clicks through)
+    win.setIgnoreMouseEvents(true, { forward: true });
 
     win.webContents.on('did-finish-load', () => {
         win?.webContents.send('main-process-message', (new Date).toLocaleString())
@@ -92,9 +116,60 @@ function createWindow() {
     }
 }
 
+// Create settings window
+function createSettingsWindow() {
+    if (settingsWin) {
+        settingsWin.focus();
+        return;
+    }
+
+    const preloadPath = getPreloadPath();
+
+    settingsWin = new BrowserWindow({
+        width: 500,
+        height: 650,
+        resizable: false,
+        frame: true, // Use frame for settings window
+        transparent: false,
+        backgroundColor: '#1a1a1a',
+        webPreferences: {
+            preload: preloadPath,
+        },
+        show: false,
+        skipTaskbar: false,
+        title: 'Niwa Settings',
+    });
+
+    // Load the settings page
+    if (VITE_DEV_SERVER_URL) {
+        settingsWin.loadURL(`${VITE_DEV_SERVER_URL}#settings`);
+    } else {
+        settingsWin.loadFile(path.join(RENDERER_DIST, 'index.html'), { hash: 'settings' });
+    }
+
+    settingsWin.once('ready-to-show', () => {
+        settingsWin?.show();
+    });
+
+    settingsWin.on('closed', () => {
+        settingsWin = null;
+    });
+}
+
 // Cleanup function to properly release resources
 function cleanup() {
     console.log('Cleaning up resources...');
+
+    // Destroy system tray
+    if (tray) {
+        try {
+            tray.destroy();
+            console.log('System tray destroyed');
+        } catch (error: any) {
+            console.error('Error destroying tray:', error.message);
+        }
+        tray = null;
+    }
 
     // Remove IPC listeners to prevent memory leaks
     if (manualTriggerListener) {
@@ -170,8 +245,90 @@ app.on('activate', () => {
     }
 })
 
+// Helper function to register transcription hotkey
+function registerTranscriptionHotkey(hotkey: string) {
+    const registered = globalShortcut.register(hotkey, async () => {
+        console.log(`${hotkey} pressed - Toggle transcription`);
+
+        if (!win || win.isDestroyed()) {
+            console.warn('Window is destroyed, ignoring hotkey');
+            return;
+        }
+
+        if (transcriptionService && transcriptionService.isCurrentlyRecording()) {
+            console.log('Stopping transcription recording...');
+            win.webContents.send('pill-state', 'recording');
+            await transcriptionService.stopRecording();
+        } else if (transcriptionService) {
+            console.log('Starting transcription recording...');
+            win.webContents.send('pill-state', 'recording');
+            await transcriptionService.startRecording();
+        }
+    });
+
+    if (!registered) {
+        console.error(`Failed to register ${hotkey} shortcut - it may be in use by another application`);
+    } else {
+        console.log(`${hotkey} shortcut registered successfully`);
+    }
+    return registered;
+}
+
 app.whenReady().then(() => {
     createWindow()
+
+    // IPC Handler: Get available audio input devices
+    ipcMain.handle('get-audio-devices', async () => {
+        try {
+            const { PvRecorder } = await import('@picovoice/pvrecorder-node');
+            const devices = PvRecorder.getAvailableDevices();
+            return devices.map((name: string, index: number) => ({ index, name }));
+        } catch (error: any) {
+            console.error('Failed to get audio devices:', error);
+            return [];
+        }
+    });
+
+    // IPC Handler: Get current settings
+    ipcMain.handle('get-settings', () => {
+        return appSettings;
+    });
+
+    // IPC Handler: Update settings
+    ipcMain.handle('update-settings', async (_event, newSettings: Partial<typeof appSettings>) => {
+        const oldHotkey = appSettings.transcriptionHotkey;
+        appSettings = { ...appSettings, ...newSettings };
+
+        // Re-register hotkey if changed
+        if (newSettings.transcriptionHotkey && newSettings.transcriptionHotkey !== oldHotkey) {
+            globalShortcut.unregister(oldHotkey);
+            registerTranscriptionHotkey(appSettings.transcriptionHotkey);
+        }
+
+        return appSettings;
+    });
+
+    // IPC Handler: Test transcription with text input
+    ipcMain.handle('test-transcription', async (_event, text: string) => {
+        clipboard.writeText(text);
+        if (win && !win.isDestroyed()) {
+            win.webContents.send('transcription-result', { text, copied: true });
+            win.webContents.send('pill-state', 'copied');
+        }
+        return { success: true, text };
+    });
+
+    // IPC Handler: Open settings window
+    ipcMain.on('open-settings', () => {
+        createSettingsWindow();
+    });
+
+    // IPC Handler: Close settings window
+    ipcMain.on('close-settings', () => {
+        if (settingsWin) {
+            settingsWin.close();
+        }
+    });
 
     try {
         // Load config from resources in production, or project root in development
@@ -222,32 +379,15 @@ app.whenReady().then(() => {
         transcriptionService = services.transcriptionService;
         wakeWordListener.start();
 
-        // Register global shortcut Ctrl+T for transcription
-        const ctrlTRegistered = globalShortcut.register('Control+T', async () => {
-            console.log('Ctrl+T pressed - Toggle transcription');
+        // Register global shortcut for transcription
+        registerTranscriptionHotkey(appSettings.transcriptionHotkey);
 
-            if (!win || win.isDestroyed()) {
-                console.warn('Window is destroyed, ignoring Ctrl+T');
-                return;
-            }
-
-            if (transcriptionService.isCurrentlyRecording()) {
-                // Stop recording and process
-                console.log('Stopping transcription recording...');
-                win.webContents.send('pill-state', 'recording'); // Keep recording state while processing
-                await transcriptionService.stopRecording();
-            } else {
-                // Start recording
-                console.log('Starting transcription recording...');
-                win.webContents.send('pill-state', 'recording');
-                await transcriptionService.startRecording();
-            }
+        // Register settings shortcut (Ctrl+,)
+        const settingsShortcut = globalShortcut.register('Control+,', () => {
+            createSettingsWindow();
         });
-
-        if (!ctrlTRegistered) {
-            console.error('Failed to register Ctrl+T shortcut - it may be in use by another application');
-        } else {
-            console.log('Ctrl+T shortcut registered successfully');
+        if (settingsShortcut) {
+            console.log('Ctrl+, shortcut registered for settings');
         }
 
         // Store listener reference for cleanup
@@ -297,7 +437,70 @@ app.whenReady().then(() => {
         };
 
         ipcMain.on('manual-trigger', manualTriggerListener);
+
+        // Create system tray
+        createSystemTray();
     } else {
         console.error('Missing API Keys or window not available')
+        // Still create tray for settings access
+        createSystemTray();
     }
 });
+
+// Create system tray with context menu
+function createSystemTray() {
+    // Create a simple icon (16x16 purple square)
+    const iconPath = path.join(process.env.VITE_PUBLIC || '', 'electron-vite.svg');
+
+    try {
+        tray = new Tray(nativeImage.createEmpty());
+
+        const contextMenu = Menu.buildFromTemplate([
+            {
+                label: 'Open Settings',
+                click: () => createSettingsWindow()
+            },
+            {
+                label: 'Start Recording',
+                click: () => {
+                    if (transcriptionService && win && !win.isDestroyed()) {
+                        if (!transcriptionService.isCurrentlyRecording()) {
+                            win.webContents.send('pill-state', 'recording');
+                            transcriptionService.startRecording();
+                        }
+                    }
+                }
+            },
+            {
+                label: 'Stop Recording',
+                click: () => {
+                    if (transcriptionService && win && !win.isDestroyed()) {
+                        if (transcriptionService.isCurrentlyRecording()) {
+                            transcriptionService.stopRecording();
+                        }
+                    }
+                }
+            },
+            { type: 'separator' },
+            {
+                label: 'Quit',
+                click: () => {
+                    cleanup();
+                    app.quit();
+                }
+            }
+        ]);
+
+        tray.setToolTip('Niwa Voice Agent');
+        tray.setContextMenu(contextMenu);
+
+        // Double-click to open settings
+        tray.on('double-click', () => {
+            createSettingsWindow();
+        });
+
+        console.log('System tray created');
+    } catch (error: any) {
+        console.error('Failed to create system tray:', error.message);
+    }
+}
